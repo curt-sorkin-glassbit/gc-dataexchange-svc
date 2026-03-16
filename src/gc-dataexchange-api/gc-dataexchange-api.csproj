@@ -5,8 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>gc_dataexchange_api</RootNamespace>
-    <FileVersion>6.01.00</FileVersion>
-    <Version>6.01.00</Version>
+    <FileVersion>6.01.02</FileVersion>
+    <Version>6.01.02</Version>
     <UserSecretsId>43a4d008-90af-417d-8431-fff359439e54</UserSecretsId>
     <SourceRevisionId>build$([System.DateTime]::UtcNow.ToString("yyyyMMddHHmmss"))</SourceRevisionId>
   </PropertyGroup>
