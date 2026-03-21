@@ -94,7 +94,7 @@ public class ValidateGcidClaimAttribute : Attribute, IAsyncActionFilter
     private static bool IsAuthorized(string? gcid, string? claimGcid)
     {
         if (string.IsNullOrEmpty(gcid)) return true;
-        if (gcid.Equals("all", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!string.IsNullOrEmpty(claimGcid) && claimGcid.Equals("all", StringComparison.OrdinalIgnoreCase)) return true;
         return !string.IsNullOrEmpty(claimGcid) && claimGcid == gcid;
     }
 }
