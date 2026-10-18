@@ -12,7 +12,11 @@ public class ErrorLoggingMiddleware
 
     public async Task InvokeAsync(HttpContext context)
     {
-        // 1. Check if the endpoint has the DisableBodyLogging attribute
+        // 1. Check if the endpoint has the DisableBodyLogging attribute.
+        //    The endpoint is already resolved here: WebApplication runs UseRouting at the
+        //    start of the pipeline, and this middleware is registered after it. MVC copies
+        //    action AND controller attributes into endpoint metadata, so the attribute
+        //    works on either.
         var endpoint = context.GetEndpoint();
         var shouldSkipLogging = endpoint?.Metadata.GetMetadata<DisableBodyLoggingAttribute>() != null;
 
@@ -69,43 +73,108 @@ public class ErrorLoggingMiddleware
         }
     }
 
-    private static readonly HashSet<string> SensitiveKeys = new(StringComparer.OrdinalIgnoreCase)
+    internal const string RedactedValue = "***REDACTED***";
+
+    // Stems matched as a SUBSTRING of the key, case-insensitively, after stripping
+    // '_', '-', '.' and spaces — so newPassword, client_secret, accessToken, x-api-key
+    // and credit_card are all caught without having to list every spelling (TBD #54:
+    // the old exact-match list missed "secret", which is the field /api/auth/login uses).
+    private static readonly string[] SensitiveKeyStems =
     {
-        "pwd",
         "password",
-        "passwordConfirm",
+        "passwd",
+        "pwd",
+        "passphrase",
+        "secret",
         "token",
-        "refreshToken",
-        "creditCard",
-        "cvv",
+        "apikey",
+        "authorization",
+        "privatekey",
+        "creditcard",
+        "cvv"
+    };
+
+    // "ssn" matches a whole WORD of the key only (camelCase / snake_case split), because
+    // as a substring it hits ordinary names: businessName, className. ssn, user_ssn and
+    // customerSSN still match.
+    private static readonly HashSet<string> SensitiveKeyWords = new(StringComparer.OrdinalIgnoreCase)
+    {
         "ssn"
     };
+
+    internal static bool IsSensitiveKey(string key)
+    {
+        if (string.IsNullOrEmpty(key)) return false;
+
+        var normalized = new System.Text.StringBuilder(key.Length);
+        foreach (var c in key)
+        {
+            if (c is '_' or '-' or '.' or ' ') continue;
+            normalized.Append(char.ToLowerInvariant(c));
+        }
+        var flat = normalized.ToString();
+
+        foreach (var stem in SensitiveKeyStems)
+        {
+            if (flat.Contains(stem, StringComparison.Ordinal)) return true;
+        }
+
+        foreach (var word in SplitKeyWords(key))
+        {
+            if (SensitiveKeyWords.Contains(word)) return true;
+        }
+
+        return false;
+    }
+
+    // Splits "newPwd" -> new, Pwd; "user_ssn" -> user, ssn; "customerSSN" -> customer, SSN.
+    private static IEnumerable<string> SplitKeyWords(string key)
+    {
+        var start = 0;
+        for (var i = 1; i <= key.Length; i++)
+        {
+            var atEnd = i == key.Length;
+            var boundary = atEnd
+                || key[i] is '_' or '-' or '.' or ' '
+                || (char.IsUpper(key[i]) && !char.IsUpper(key[i - 1]));
+
+            if (!boundary) continue;
+
+            var word = key.Substring(start, i - start).Trim('_', '-', '.', ' ');
+            if (word.Length > 0) yield return word;
+            start = i;
+        }
+    }
 
     internal string RedactSensitiveFields(string rawBody)
     {
         if (string.IsNullOrWhiteSpace(rawBody)) return rawBody;
 
+        JsonNode? jsonNode;
         try
         {
             // Attempt to parse the body as a mutable JSON Node
-            var jsonNode = JsonNode.Parse(rawBody);
-
-            if (jsonNode != null)
-            {
-                // Recursively search and redact
-                RedactNode(jsonNode);
-                return jsonNode.ToJsonString();
-            }
+            jsonNode = JsonNode.Parse(rawBody);
         }
-        catch
+        catch (Exception)
         {
-            // If it throws, it means the body isn't valid JSON (e.g., malformed, or plain text).
-            // In a strict environment, you might want to return a fixed string like "[Non-JSON Body Redacted]"
-            // to be absolutely safe, but returning the raw string is standard.
+            // Not JSON (form-urlencoded, plain text, malformed). There are no keys to redact
+            // by, so the content is NEVER logged — only its size (TBD #54).
+            return OmittedBody("non-JSON", rawBody);
         }
 
-        return rawBody;
+        // A bare JSON value at the root carries no key to judge it by — validatepassword
+        // and validateservicecredential post the secret itself as a JSON string.
+        if (jsonNode is null) return rawBody;
+        if (jsonNode is JsonValue) return OmittedBody("JSON scalar", rawBody);
+
+        // Recursively search and redact
+        RedactNode(jsonNode);
+        return jsonNode.ToJsonString();
     }
+
+    private static string OmittedBody(string kind, string rawBody)
+        => $"[{kind} body omitted, {System.Text.Encoding.UTF8.GetByteCount(rawBody)} bytes]";
 
     private void RedactNode(JsonNode node)
     {
@@ -116,7 +185,7 @@ public class ErrorLoggingMiddleware
 
             foreach (var kvp in jsonObj)
             {
-                if (SensitiveKeys.Contains(kvp.Key))
+                if (IsSensitiveKey(kvp.Key))
                 {
                     keysToRedact.Add(kvp.Key);
                 }
@@ -130,7 +199,7 @@ public class ErrorLoggingMiddleware
             // Apply redactions
             foreach (var key in keysToRedact)
             {
-                jsonObj[key] = "***REDACTED***";
+                jsonObj[key] = RedactedValue;
             }
         }
         else if (node is JsonArray jsonArray)
